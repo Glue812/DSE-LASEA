@@ -1,0 +1,13 @@
+*.pt
+images/
+labels/
+runs/
+
+.vscode/
+.stfolder/
+_pycache_/
+*.pyc
+
+build/
+*.so
+*.egg-info/

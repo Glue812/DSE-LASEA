@@ -1,0 +1,10 @@
+# dataset path
+train: images/train
+val: images/val
+test: images/test
+
+# number of classes
+nc: 6
+
+# class names
+names: ['ship','aircraft','car','tank','bridge','harbor']

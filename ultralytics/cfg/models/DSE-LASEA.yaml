@@ -1,0 +1,56 @@
+# RT-DETR50 + DSE 主干 + LaSEA 颈部增强（DCCS-Det 双模块移植版）
+# 结构: backbone 与 DSE-RTDETR.yaml 完全一致(4 级 Blocks_DSE);
+#       head 在 S5 投影后、AIFI 之前插入 1 个 GLFA(LaSEA) —— 对应官方 DCCS.py 瓶颈层用法
+#       (官方: U-Net 瓶颈 256ch -> GLFA -> 解码上采样; 本模型: S5 投影 256ch -> GLFA -> AIFI 全局注意力 -> 上融合)
+# 代价: +2.63M 参数(构建口径约 61.3M), GFLOPs@640 打印值约 +8(163.1 -> ~171)
+# 消融变体(见文件中部注释): +fpn_blocks.0 后 / +fpn_blocks.1 后(解码器 P3 入口)
+# 参考: DCCS-Det (arXiv:2601.16428); 官方代码 https://github.com/ML202010/DCCS-Det
+# Ultralytics YOLO 🚀, AGPL-3.0 license
+
+# Parameters
+nc: 80  # number of classes（训练时由 data.yaml 自动覆盖）
+scales: # model compound scaling constants, i.e. 'model=yolov8n-cls.yaml' will call yolov8-cls.yaml with scale 'n'
+  # [depth, width, max_channels]
+  l: [1.00, 1.00, 1024]
+
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, ConvNormLayer, [32, 3, 2, None, False, 'relu']] # 0-P1/2
+  - [-1, 1, ConvNormLayer, [32, 3, 1, None, False, 'relu']] # 1
+  - [-1, 1, ConvNormLayer, [64, 3, 1, None, False, 'relu']] # 2
+  - [-1, 1, nn.MaxPool2d, [3, 2, 1]] # 3-P2/4
+
+  # [ch_out, block_type, block_nums, stage_num, act]
+  - [-1, 1, Blocks_DSE, [64, BottleNeck, 3, 2, 'relu']]   # 4  P2/4
+  - [-1, 1, Blocks_DSE, [128, BottleNeck, 4, 3, 'relu']]  # 5-P3/8
+  - [-1, 1, Blocks_DSE, [256, BottleNeck, 6, 4, 'relu']]  # 6-P4/16
+  - [-1, 1, Blocks_DSE, [512, BottleNeck, 3, 5, 'relu']]  # 7-P5/32
+
+head:
+  - [-1, 1, Conv, [256, 1, 1, None, 1, 1, False]]  # 8  input_proj.2 (S5->256)
+  - [-1, 1, GLFA, []]                              # 9  ★LaSEA 新增: S5 深层特征局部多尺度增强(官方瓶颈层语义)
+  - [-1, 1, AIFI, [1024, 8]]                       # 10
+  - [-1, 1, Conv, [256, 1, 1]]                     # 11, Y5, lateral_convs.0
+
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]     # 12
+  - [6, 1, Conv, [256, 1, 1, None, 1, 1, False]]   # 13 input_proj.1
+  - [[-2, -1], 1, Concat, [1]]                     # 14
+  - [-1, 3, RepC3, [256]]                          # 15, fpn_blocks.0
+  # ★消融变体 B: 在上一行 RepC3 后再插一个 GLFA(- [-1, 1, GLFA, []]), 以下索引整体 +1
+  - [-1, 1, Conv, [256, 1, 1]]                     # 16, Y4, lateral_convs.1
+
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']]     # 17
+  - [5, 1, Conv, [256, 1, 1, None, 1, 1, False]]   # 18 input_proj.0
+  - [[-2, -1], 1, Concat, [1]]                     # 19 cat backbone P3
+  - [-1, 3, RepC3, [256]]                          # 20, fpn_blocks.1 (解码器 P3 入口)
+  # ★消融变体 C: 在上一行 RepC3 后再插一个 GLFA —— 注意 64x64 图上单点代价 ≈ +21G@imgsz256, 仅建议消融表用
+  - [-1, 1, Conv, [256, 3, 2]]                     # 21, downsample_convs.0
+  - [[-1, 16], 1, Concat, [1]]                     # 22 cat Y4
+  - [-1, 3, RepC3, [256]]                          # 23, pan_blocks.0 (解码器 P4 入口)
+
+  - [-1, 1, Conv, [256, 3, 2]]                     # 24, downsample_convs.1
+  - [[-1, 11], 1, Concat, [1]]                     # 25 cat Y5
+  - [-1, 3, RepC3, [256]]                          # 26, pan_blocks.1 (解码器 P5 入口)
+
+  - [[20, 23, 26], 1, RTDETRDecoder, [nc, 256, 300, 4, 8, 6]]  # Detect(P3, P4, P5)
+# 注：部分内容可能由AI生成
